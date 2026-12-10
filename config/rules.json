@@ -1,0 +1,66 @@
+﻿{
+  "$schema": "./rules.schema.json",
+  "schemaVersion": 1,
+  "groups": {
+    "Browsers": ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "iexplore.exe"],
+    "Office": ["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "msaccess.exe", "mspub.exe"],
+    "Shells": ["cmd.exe", "powershell.exe", "pwsh.exe"],
+    "NetExempt": ["svchost.exe", "System", "MsMpEng.exe", "OneDrive.exe", "Dropbox.exe", "Code.exe", "claude.exe", "msedgewebview2.exe", "ms-teams.exe", "Teams.exe", "slack.exe", "Discord.exe", "Spotify.exe", "steam.exe", "steamwebhelper.exe", "Zoom.exe", "Notion.exe"],
+    "IoExempt": ["MsMpEng.exe", "SearchIndexer.exe", "TiWorker.exe", "OneDrive.exe", "MsSense.exe", "defrag.exe"]
+  },
+  "rules": [
+    {
+      "id": "R001",
+      "name": "Powłoka uruchomiona przez przeglądarkę",
+      "type": "ProcessLineage",
+      "enabled": true,
+      "severity": "High",
+      "action": "Suspend",
+      "mitre": ["T1059"],
+      "description": "Przeglądarka nie powinna uruchamiać cmd.exe / powershell.exe (typowy ślad exploita lub złośliwego rozszerzenia).",
+      "parents": ["@Browsers"],
+      "children": ["@Shells"]
+    },
+    {
+      "id": "R002",
+      "name": "Powłoka uruchomiona przez pakiet Office",
+      "type": "ProcessLineage",
+      "enabled": true,
+      "severity": "Critical",
+      "action": "Suspend",
+      "mitre": ["T1204.002", "T1059"],
+      "description": "Makro lub dokument Office uruchamia cmd.exe / powershell.exe (klasyczny wektor phishingu).",
+      "parents": ["@Office"],
+      "children": ["@Shells"]
+    },
+    {
+      "id": "R003",
+      "name": "Połączenie z publicznym IP bez zapytania DNS",
+      "type": "UnresolvedConnection",
+      "enabled": true,
+      "severity": "Medium",
+      "action": "Suspend",
+      "mitre": ["T1071"],
+      "description": "Świeżo uruchomiony proces łączy się bezpośrednio z adresem IP spoza sieci lokalnej, którego nie ma w pamięci podręcznej DNS (typowe dla C2 z wpisanym na sztywno IP). Aplikacje Chromium/Electron mają własny resolver DNS, więc są na liście wyjątków.",
+      "dnsMemoryMinutes": 10,
+      "maxProcessAgeSeconds": 600,
+      "excludeProcesses": ["@NetExempt", "@Browsers"],
+      "excludePorts": [53, 853, 123],
+      "excludeCidrs": []
+    },
+    {
+      "id": "R004",
+      "name": "Nagły skok operacji zapisu I/O",
+      "type": "IoWriteSpike",
+      "enabled": true,
+      "severity": "Critical",
+      "action": "Suspend",
+      "mitre": ["T1486"],
+      "description": "Gwałtowny wzrost liczby operacji zapisu na sekundę (symulacja zachowania ransomware szyfrującego pliki).",
+      "minWriteOpsPerSec": 1500,
+      "baselineMultiplier": 8,
+      "consecutiveSamples": 2,
+      "excludeProcesses": ["@IoExempt"]
+    }
+  ]
+}

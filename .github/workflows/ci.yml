@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests-linux:
+    name: Testy w kontenerze (Pester + PSScriptAnalyzer)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p TestResults
+      - run: docker compose --profile ci run --rm --build tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pester-results
+          path: TestResults/
+
+  dashboard-image:
+    name: Obraz dashboardu buduje się i jest zdrowy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build dashboard
+      - name: Healthcheck
+        run: |
+          for i in $(seq 1 20); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' watchdog-dashboard)
+            [ "$status" = "healthy" ] && exit 0
+            sleep 2
+          done
+          docker compose logs dashboard
+          exit 1
+
+  windows-native:
+    name: Windows PowerShell 5.1 (kompilacja C# i testy rdzenia)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kompilacja WatchdogNative.cs (C# 5 w Windows PowerShell)
+        shell: powershell
+        run: |
+          Add-Type -Path .\src\native\WatchdogNative.cs
+          $count = [Watchdog.Native.NativeMethods]::GetProcessSnapshot().Count
+          if ($count -lt 1) { throw 'Migawka procesow jest pusta' }
+          "Procesow: $count"
+      - name: Walidacja reguł
+        shell: powershell
+        run: .\Watchdog.ps1 -Validate
+      - name: Pester 5 (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          Install-Module Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          $c = New-PesterConfiguration
+          $c.Run.Path = 'tests'
+          $c.Run.ExcludePath = @('*Integration*')
+          $c.Run.Exit = $true
+          Invoke-Pester -Configuration $c

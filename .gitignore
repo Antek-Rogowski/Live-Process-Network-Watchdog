@@ -1,0 +1,17 @@
+# Dane uruchomieniowe (generowane przez demona)
+reports/*
+logs/*
+state/*
+!reports/.gitkeep
+!logs/.gitkeep
+!state/.gitkeep
+
+# Wyniki testów
+TestResults/
+coverage.xml
+
+# Edytory / system
+.vscode/
+.idea/
+*.swp
+Thumbs.db

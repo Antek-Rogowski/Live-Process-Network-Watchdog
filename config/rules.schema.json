@@ -1,0 +1,55 @@
+﻿{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Watchdog – plik reguł",
+  "type": "object",
+  "required": ["schemaVersion", "groups", "rules"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "const": 1 },
+    "groups": {
+      "type": "object",
+      "additionalProperties": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/pattern" } }
+    },
+    "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/rule" } }
+  },
+  "definitions": {
+    "pattern": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "patternList": { "type": "array", "items": { "$ref": "#/definitions/pattern" } },
+    "rule": {
+      "type": "object",
+      "required": ["id", "name", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{2,32}$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "type": { "enum": ["ProcessLineage", "UnresolvedConnection", "IoWriteSpike"] },
+        "enabled": { "type": "boolean" },
+        "severity": { "enum": ["Low", "Medium", "High", "Critical"] },
+        "action": { "enum": ["Suspend", "Alert", "Log"] },
+        "mitre": { "type": "array", "items": { "type": "string", "pattern": "^T\\d{4}(\\.\\d{3})?$" } },
+        "description": { "type": "string", "maxLength": 500 },
+        "parents": { "$ref": "#/definitions/patternList" },
+        "children": { "$ref": "#/definitions/patternList" },
+        "excludeProcesses": { "$ref": "#/definitions/patternList" },
+        "excludePorts": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } },
+        "excludeCidrs": { "type": "array", "items": { "type": "string", "minLength": 3, "maxLength": 49 } },
+        "dnsMemoryMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "maxProcessAgeSeconds": { "type": "integer", "minimum": 0 },
+        "minWriteOpsPerSec": { "type": "integer", "minimum": 1 },
+        "baselineMultiplier": { "type": "number", "minimum": 1 },
+        "consecutiveSamples": { "type": "integer", "minimum": 1, "maximum": 10 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "ProcessLineage" } } },
+          "then": { "required": ["parents", "children"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "IoWriteSpike" } } },
+          "then": { "required": ["minWriteOpsPerSec", "baselineMultiplier", "consecutiveSamples"] }
+        }
+      ]
+    }
+  }
+}

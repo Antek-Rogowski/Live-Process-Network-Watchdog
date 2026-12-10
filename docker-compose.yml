@@ -1,0 +1,43 @@
+# Docker służy tu do dwóch rzeczy (sam demon działa NATYWNIE na Windows):
+#   dashboard  - webowy podgląd raportów JSON (domyślnie)  ->  http://localhost:8080
+#   tests      - testy Pester + PSScriptAnalyzer w kontenerze (profil "ci")
+name: watchdog
+
+services:
+  dashboard:
+    build: ./dashboard
+    image: watchdog-dashboard:latest
+    container_name: watchdog-dashboard
+    ports:
+      - "127.0.0.1:${WATCHDOG_PORT:-8080}:8080"   # tylko localhost
+    volumes:
+      - ./reports:/usr/share/nginx/html/reports:ro
+      - ./state:/usr/share/nginx/html/state:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  tests:
+    profiles: ["ci"]
+    build:
+      context: .
+      dockerfile: docker/test.Dockerfile
+    image: watchdog-tests:latest
+    volumes:
+      - ./TestResults:/work/TestResults
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

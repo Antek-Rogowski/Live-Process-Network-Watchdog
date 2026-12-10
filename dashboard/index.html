@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Watchdog – Live Process &amp; Network Monitor</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 4 7v8c0 7 5 13 12 15 7-2 12-8 12-15V7z' fill='%2322d3ee'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#alerts">Przejdź do listy alertów</a>
+
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 2 4 7v8c0 7 5 13 12 15 7-2 12-8 12-15V7z" />
+        <circle cx="16" cy="15" r="4.2" />
+        <circle class="pupil" cx="16" cy="15" r="1.6" />
+      </svg>
+      <div>
+        <h1>WATCHDOG</h1>
+        <p>Live Process &amp; Network Monitor</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="live" class="chip live" role="status" aria-live="polite"><i></i><span>łączenie…</span></span>
+      <button id="pause" class="btn" type="button" aria-pressed="false">Wstrzymaj odświeżanie</button>
+      <button id="demo" class="btn accent" type="button" aria-pressed="false">Dane demo</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpis" aria-label="Podsumowanie">
+      <article class="card kpi"><h2>Alerty</h2><strong id="kpi-total">0</strong><small id="kpi-total-sub">–</small></article>
+      <article class="card kpi"><h2>Wstrzymane teraz</h2><strong id="kpi-pending">0</strong><small>czeka na decyzję</small></article>
+      <article class="card kpi gauge-card">
+        <h2>Średni czas reakcji</h2>
+        <svg id="gauge" viewBox="0 0 120 70" role="img" aria-label="Wskaźnik czasu reakcji"></svg>
+        <small id="kpi-reaction-sub">cel: &lt; 2000 ms</small>
+      </article>
+      <article class="card kpi"><h2>Zgodność z SLO</h2><strong id="kpi-slo">–</strong><small>reakcja &lt; 2 s</small></article>
+      <article class="card kpi"><h2>Decyzje</h2>
+        <div class="decisions"><span class="pill ok" id="kpi-allowed">0 zezwolono</span><span class="pill bad" id="kpi-term">0 zamknięto</span><span class="pill mute" id="kpi-released">0 zwolniono</span></div>
+      </article>
+    </section>
+
+    <section class="row2">
+      <article class="card chart-card">
+        <h2>Aktywność w czasie <span class="legend" id="legend"></span></h2>
+        <svg id="chart" viewBox="0 0 720 170" preserveAspectRatio="none" role="img" aria-label="Wykres liczby alertów w czasie"></svg>
+        <div class="axis"><span id="axis-from"></span><span id="axis-to"></span></div>
+      </article>
+      <article class="card status-card">
+        <h2>Demon</h2>
+        <div id="status" class="status-body"></div>
+      </article>
+    </section>
+
+    <section class="card table-card" id="alerts" tabindex="-1">
+      <div class="toolbar">
+        <h2>Alerty <span id="count" class="count">0</span></h2>
+        <div class="filters">
+          <div class="sev-filter" id="sev-filter" role="group" aria-label="Filtr wagi"></div>
+          <label class="sr" for="f-rule">Reguła</label>
+          <select id="f-rule"><option value="">wszystkie reguły</option></select>
+          <label class="sr" for="f-decision">Decyzja</label>
+          <select id="f-decision">
+            <option value="">każda decyzja</option>
+            <option value="Pending">oczekuje</option>
+            <option value="Allowed">zezwolono</option>
+            <option value="Terminated">zamknięto</option>
+            <option value="Released">zwolniono</option>
+            <option value="NotRequired">bez akcji</option>
+          </select>
+          <label class="sr" for="f-q">Szukaj</label>
+          <input id="f-q" type="search" placeholder="szukaj procesu, reguły…" autocomplete="off">
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Czas</th><th>Waga</th><th>Reguła</th><th>Proces</th><th>Reakcja</th><th>Wynik</th><th>Decyzja</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" class="empty" hidden>
+          <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 4 8 14v16c0 15 10 26 24 30 14-4 24-15 24-30V14z"/><path d="m22 32 7 7 14-15"/></svg>
+          <p><b>Wszystko spokojnie.</b> Brak alertów w katalogu <code>reports/</code>.</p>
+          <p class="hint">Uruchom demona (<code>Watchdog.ps1 -Start</code>) i symulator (<code>tools\Invoke-Simulation.ps1</code>) albo załaduj dane demonstracyjne.</p>
+          <button id="empty-demo" class="btn accent" type="button">Załaduj dane demo</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawer-title">Szczegóły incydentu</h2>
+        <p id="drawer-sub" class="muted"></p>
+      </div>
+      <button id="drawer-close" class="btn icon" type="button" aria-label="Zamknij panel">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+  <div id="scrim" class="scrim" hidden></div>
+
+  <footer>Watchdog · dane z <code>reports/</code> · odświeżanie co 2 s · <span id="foot-updated">–</span></footer>
+  <script src="app.js"></script>
+</body>
+</html>

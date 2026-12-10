@@ -1,0 +1,15 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Windows PowerShell 5.1 czyta pliki bez BOM jako ANSI - polskie znaki wymagają BOM.
+[*.{ps1,psm1,psd1}]
+charset = utf-8-bom
+
+[*.{json,yml,yaml,html,css,js,conf}]
+indent_size = 2

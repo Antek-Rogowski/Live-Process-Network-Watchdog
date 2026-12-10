@@ -1,0 +1,97 @@
+﻿{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Watchdog – raport incydentu",
+  "type": "object",
+  "required": ["schemaVersion", "id", "generatedAt", "host", "detection", "response", "decision", "subject", "processTree"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "minLength": 8 },
+    "generatedAt": { "type": "string" },
+    "host": {
+      "type": "object",
+      "required": ["name", "user", "mode"],
+      "properties": {
+        "name": { "type": "string" },
+        "user": { "type": "string" },
+        "os": { "type": "string" },
+        "psVersion": { "type": "string" },
+        "mode": { "enum": ["Audit", "Enforce"] }
+      }
+    },
+    "detection": {
+      "type": "object",
+      "required": ["ruleId", "ruleName", "ruleType", "severity", "reason", "detectedAt"],
+      "properties": {
+        "ruleId": { "type": "string" },
+        "ruleName": { "type": "string" },
+        "ruleType": { "type": "string" },
+        "severity": { "enum": ["Low", "Medium", "High", "Critical"] },
+        "mitre": { "type": "array", "items": { "type": "string" } },
+        "reason": { "type": "string" },
+        "detectedAt": { "type": "string" },
+        "evidence": { "type": "object" }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["requested", "result", "sloMs"],
+      "properties": {
+        "requested": { "enum": ["Suspend", "Alert", "Log"] },
+        "result": { "type": "string" },
+        "status": { "type": ["integer", "null"] },
+        "suspendedAt": { "type": ["string", "null"] },
+        "reactionMs": { "type": ["number", "null"] },
+        "sloMs": { "type": "integer" },
+        "sloMet": { "type": ["boolean", "null"] }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["Pending", "Allowed", "Terminated", "Released", "NotRequired"] },
+        "decidedAt": { "type": ["string", "null"] },
+        "by": { "type": ["string", "null"] }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": ["pid", "name"],
+      "properties": {
+        "pid": { "type": "integer" },
+        "name": { "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "commandLine": { "type": ["string", "null"] },
+        "user": { "type": ["string", "null"] },
+        "startTime": { "type": ["string", "null"] },
+        "sha256": { "type": ["string", "null"] }
+      }
+    },
+    "processTree": {
+      "type": "object",
+      "required": ["nodeCount", "truncated", "roots"],
+      "properties": {
+        "nodeCount": { "type": "integer" },
+        "truncated": { "type": "boolean" },
+        "roots": { "type": "array", "items": { "$ref": "#/definitions/node" } }
+      }
+    }
+  },
+  "definitions": {
+    "node": {
+      "type": "object",
+      "required": ["pid", "name", "children"],
+      "properties": {
+        "pid": { "type": "integer" },
+        "ppid": { "type": ["integer", "null"] },
+        "name": { "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "commandLine": { "type": ["string", "null"] },
+        "startTime": { "type": ["string", "null"] },
+        "state": { "enum": ["running", "suspended", "exited"] },
+        "isSubject": { "type": "boolean" },
+        "children": { "type": "array", "items": { "$ref": "#/definitions/node" } }
+      }
+    }
+  }
+}
