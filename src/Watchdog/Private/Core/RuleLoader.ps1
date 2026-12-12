@@ -40,7 +40,8 @@ function Expand-PatternList {
     $result = New-Object System.Collections.Generic.List[string]
     foreach ($pattern in @($Patterns)) {
         if ($null -eq $pattern) { continue }
-        $text = [string]$pattern
+        # Zmienne środowiskowe (np. %SystemRoot%) rozwijamy przy wczytaniu - reguły nie zakładają dysku C:.
+        $text = [System.Environment]::ExpandEnvironmentVariables([string]$pattern)
         if ($text.StartsWith('@')) {
             $groupName = $text.Substring(1)
             if (-not $Groups.ContainsKey($groupName)) {
@@ -90,6 +91,7 @@ function ConvertTo-NormalizedRule {
         Parents            = Expand-PatternList (Get-OptionalValue $Raw 'parents' @()) $Groups $Errors "$where/parents"
         Children           = Expand-PatternList (Get-OptionalValue $Raw 'children' @()) $Groups $Errors "$where/children"
         ExcludeProcesses   = Expand-PatternList (Get-OptionalValue $Raw 'excludeProcesses' @()) $Groups $Errors "$where/excludeProcesses"
+        ExcludePaths       = Expand-PatternList (Get-OptionalValue $Raw 'excludePaths' @()) $Groups $Errors "$where/excludePaths"
         ExcludePorts       = @(Get-OptionalValue $Raw 'excludePorts' @())
         ExcludeCidrs       = @(Get-OptionalValue $Raw 'excludeCidrs' @())
         DnsMemoryMinutes   = [int](Get-OptionalValue $Raw 'dnsMemoryMinutes' 0)

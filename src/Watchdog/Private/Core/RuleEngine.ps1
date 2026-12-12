@@ -48,7 +48,11 @@ function Get-RulesOfType {
     [CmdletBinding()]
     param([AllowEmptyCollection()]$Rules, [Parameter(Mandatory)][string]$Type)
 
-    return @($Rules | Where-Object { $_.Enabled -and $_.Type -eq $Type })
+    $result = New-Object System.Collections.Generic.List[object]
+    foreach ($rule in $Rules) {
+        if ($rule.Enabled -and $rule.Type -eq $Type) { $result.Add($rule) }
+    }
+    return $result.ToArray()
 }
 
 function Find-LineageDetection {
@@ -103,6 +107,8 @@ function Find-ConnectionDetection {
 
     foreach ($rule in (Get-RulesOfType -Rules $Rules -Type 'UnresolvedConnection')) {
         if (Test-NameMatch $Process.Name $rule.ExcludeProcesses) { continue }
+        # Pliki z katalogów systemowych (np. System32) nie są kandydatami - ich ścieżki nie da się podstawić bez uprawnień admina.
+        if (Test-NameMatch $Process.Path $rule.ExcludePaths) { continue }
         # Reguła może dotyczyć tylko "świeżych" procesów (np. świeżo uruchomiony dropper łączący się z twardym IP).
         # Gdy wieku nie znamy, nie mamy dowodu, że proces jest nowy - pomijamy.
         if ($rule.MaxProcessAgeSeconds -gt 0 -and ($null -eq $ProcessAgeSeconds -or $ProcessAgeSeconds -gt $rule.MaxProcessAgeSeconds)) { continue }
@@ -122,7 +128,7 @@ function Find-IoDetection {
     .SYNOPSIS
         Reguły IoWriteSpike: analiza jednej próbki liczników zapisu wszystkich procesów.
     .PARAMETER Samples
-        Obiekty z polami ProcessId, Name, WriteOpsPerSec, WriteBytesPerSec.
+        Obiekty z polami ProcessId, Name, WriteOpsPerSec, WriteBytesPerSec (opcjonalnie Learning i AgeSeconds).
     .PARAMETER State
         Stan bazy I/O (hashtable), współdzielony między kolejnymi próbkami.
     #>
@@ -140,10 +146,18 @@ function Find-IoDetection {
         $active = @{}
         foreach ($sample in @($Samples)) {
             if (Test-NameMatch $sample.Name $rule.ExcludeProcesses) { continue }
+            # Reguła dotyczy tylko "świeżych" procesów; nieznany wiek = brak dowodu, że proces jest nowy.
+            if ($rule.MaxProcessAgeSeconds -gt 0) {
+                $age = if ($null -ne $sample.PSObject.Properties['AgeSeconds']) { $sample.AgeSeconds } else { $null }
+                if ($null -eq $age -or $age -gt $rule.MaxProcessAgeSeconds) { continue }
+            }
 
             $key = "$($rule.Id)|$($sample.ProcessId)"
             $active[$key] = $true
-            if (-not (Test-IoSpike -State $State -Key $key -WriteOps $sample.WriteOpsPerSec -Rule $rule -Alpha $Alpha -Learning:$Learning)) { continue }
+            # Uczymy się, gdy włączono tryb nauki globalnie albo próbka sama jest oznaczona jako "Learning"
+            # (proces istniejący już przed startem demona; nowe procesy podlegają detekcji od razu).
+            $learnThis = $Learning -or ($null -ne $sample.PSObject.Properties['Learning'] -and [bool]$sample.Learning)
+            if (-not (Test-IoSpike -State $State -Key $key -WriteOps $sample.WriteOpsPerSec -Rule $rule -Alpha $Alpha -Learning:$learnThis)) { continue }
 
             $reason = '{0} wykonuje {1:N0} zapisów/s (próg {2:N0})' -f $sample.Name, $sample.WriteOpsPerSec, $rule.MinWriteOpsPerSec
             $evidence = @{

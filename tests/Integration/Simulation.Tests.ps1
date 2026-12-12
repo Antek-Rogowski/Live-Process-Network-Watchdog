@@ -37,7 +37,7 @@ Describe 'Watchdog na żywo' -Tag 'Windows', 'Integration' -Skip:(-not $script:C
     ) {
         $result = $script:Results | Where-Object Scenario -eq $Scenario
         $result.Suspended | Should -BeTrue
-        $result.ElapsedMs | Should -BeLessThan 2000
+        $result.ReactionMs | Should -BeLessThan 2000
     }
 
     It 'zapisuje raporty JSON zgodne ze schematem' -Skip:(-not (Get-Command Test-Json -ErrorAction SilentlyContinue)) {

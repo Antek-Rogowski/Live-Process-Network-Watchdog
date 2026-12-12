@@ -51,8 +51,7 @@ function Get-OrAddProcessInfo {
     $match = [Watchdog.Native.NativeMethods]::GetProcessSnapshot() | Where-Object { $_.ProcessId -eq $ProcessId } | Select-Object -First 1
     if (-not $match) { return $null }
     return Set-ProcessCacheEntry -Context $Context -ProcessId $ProcessId -ParentProcessId $match.ParentProcessId `
-        -Name $match.Name -Path ([Watchdog.Native.NativeMethods]::GetImagePath($ProcessId)) `
-        -StartTime ([Watchdog.Native.NativeMethods]::GetStartTime($ProcessId))
+        -Name $match.Name -Path ([Watchdog.Native.NativeMethods]::GetImagePath($ProcessId)) -StartTime $match.StartTime
 }
 
 function Initialize-ProcessCache {
@@ -62,31 +61,30 @@ function Initialize-ProcessCache {
 
     foreach ($process in [Watchdog.Native.NativeMethods]::GetProcessSnapshot()) {
         [void](Set-ProcessCacheEntry -Context $Context -ProcessId $process.ProcessId `
-                -ParentProcessId $process.ParentProcessId -Name $process.Name `
-                -StartTime ([Watchdog.Native.NativeMethods]::GetStartTime($process.ProcessId)))
+                -ParentProcessId $process.ParentProcessId -Name $process.Name -StartTime $process.StartTime)
     }
 }
 
-function Update-ProcessCacheLiveness {
-    <#
-    .SYNOPSIS
-        Oznacza procesy, których już nie ma, jako zakończone i czyści stare wpisy (po RetainMinutes).
-    #>
+function Set-ProcessCacheExited {
+    <# .SYNOPSIS Oznacza proces jako zakończony (wpis zostaje, bo raport może potrzebować nazwy zmarłego rodzica). #>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]$Context,
-        [Parameter(Mandatory)][AllowEmptyCollection()][hashtable]$LivePids,
-        [int]$RetainMinutes = 10
-    )
+    param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)][int]$ProcessId)
 
-    $now = [datetime]::UtcNow
+    $entry = Get-ProcessCacheEntry -Context $Context -ProcessId $ProcessId
+    if ($entry -and $entry.State -ne 'exited') {
+        $entry.State = 'exited'
+        $entry.ExitedAt = [datetime]::UtcNow
+    }
+}
+
+function Remove-StaleProcessCacheEntry {
+    <# .SYNOPSIS Usuwa z cache wpisy procesów zakończonych dawniej niż RetainMinutes (żeby pamięć nie rosła). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Context, [int]$RetainMinutes = 10)
+
+    $cutoff = [datetime]::UtcNow.AddMinutes(-$RetainMinutes)
     foreach ($entry in @($Context.ProcCache.Values)) {
-        if ($LivePids.ContainsKey($entry.ProcessId)) { continue }
-        if ($entry.State -ne 'exited') {
-            $entry.State = 'exited'
-            $entry.ExitedAt = $now
-        }
-        elseif ($entry.ExitedAt.AddMinutes($RetainMinutes) -lt $now) {
+        if ($entry.State -eq 'exited' -and $entry.ExitedAt -lt $cutoff) {
             $removed = $null
             [void]$Context.ProcCache.TryRemove($entry.ProcessId, [ref]$removed)
         }

@@ -13,7 +13,7 @@ function ConvertFrom-FileTime {
 function Get-ProcessDetails {
     <# .SYNOPSIS Ścieżka, linia poleceń, właściciel i SHA-256 podejrzanego procesu. #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)]$Incident)
+    param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)]$Incident)
 
     $detection = $Incident.Detection
     $details = [pscustomobject]@{
@@ -24,19 +24,25 @@ function Get-ProcessDetails {
         Sha256      = $null
     }
 
-    $cim = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($detection.ProcessId)" -ErrorAction SilentlyContinue
-    if ($cim) {
-        if ($cim.ExecutablePath) { $details.Path = $cim.ExecutablePath }
-        $details.CommandLine = $cim.CommandLine
-        $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwner -ErrorAction SilentlyContinue
-        if ($owner -and $owner.User) { $details.User = "$($owner.Domain)\$($owner.User)" }
-    }
-    if ($details.Path -and (Test-Path -LiteralPath $details.Path)) {
-        $file = Get-Item -LiteralPath $details.Path -ErrorAction SilentlyContinue
-        if ($file -and $file.Length -lt 200MB) {
-            $details.Sha256 = (Get-FileHash -LiteralPath $details.Path -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+    # Dane dodatkowe są "best effort": brak jednej z nich nie może zgubić całego raportu.
+    try {
+        $cim = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($detection.ProcessId)" -ErrorAction Stop
+        if ($cim) {
+            if ($cim.ExecutablePath) { $details.Path = $cim.ExecutablePath }
+            $details.CommandLine = $cim.CommandLine
+            $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwner -ErrorAction SilentlyContinue
+            if ($owner -and $owner.User) { $details.User = "$($owner.Domain)\$($owner.User)" }
         }
     }
+    catch { Write-WatchdogLog -Context $Context -Level 'WARN' -Message "Raport: brak danych CIM procesu $($detection.ProcessId): $($_.Exception.Message)" }
+
+    try {
+        if ($details.Path -and (Test-Path -LiteralPath $details.Path)) {
+            $length = (Get-Item -LiteralPath $details.Path -ErrorAction Stop).Length
+            if ($length -lt 200MB) { $details.Sha256 = Get-FileSha256 -Path $details.Path }
+        }
+    }
+    catch { Write-WatchdogLog -Context $Context -Level 'WARN' -Message "Raport: nie policzono SHA-256: $($_.Exception.Message)" }
     return $details
 }
 
@@ -65,7 +71,7 @@ function Get-ProcessList {
             })
     }
     foreach ($entry in $Context.ProcCache.Values) {
-        # Wpis z cache, którego nie ma wśród żywych procesów, już zakończył działanie (nawet jeśli reconcile
+        # Wpis z cache, którego nie ma wśród żywych procesów, już zakończył działanie (nawet jeśli sampler
         # jeszcze go tak nie oznaczył) - dzięki temu drzewo zawiera też krótkożyjące procesy.
         if ($livePids.ContainsKey($entry.ProcessId)) { continue }
         $list.Add([pscustomobject]@{
@@ -90,8 +96,10 @@ function Complete-Incident {
     $suspendedId = 0
     if ($Incident.Response.Result -eq 'Suspended') { $suspendedId = $Incident.Detection.ProcessId }
 
-    $details = Get-ProcessDetails -Incident $Incident
-    $processes = Get-ProcessList -Context $Context -SuspendedId $suspendedId
+    $details = Get-ProcessDetails -Context $Context -Incident $Incident
+    $processes = @()
+    try { $processes = Get-ProcessList -Context $Context -SuspendedId $suspendedId }
+    catch { Write-WatchdogLog -Context $Context -Level 'WARN' -Message "Raport: nie pobrano listy procesów: $($_.Exception.Message)" }
     $tree = New-ProcessTree -Processes $processes -SubjectId $Incident.Detection.ProcessId -BoundaryNames $settings.treeBoundaries
     $report = New-IncidentReport -Incident $Incident -Details $details -Tree $tree -HostInfo $Context.HostInfo -SloMs $settings.sloMs
 

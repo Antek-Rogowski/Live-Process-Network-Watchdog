@@ -53,6 +53,20 @@ Describe 'New-IncidentReport' {
     }
 }
 
+Describe 'Get-FileSha256' {
+    It 'liczy SHA-256 zgodnie ze znaną wartością ("abc")' {
+        $file = Join-Path $TestDrive 'abc.bin'
+        [System.IO.File]::WriteAllBytes($file, [System.Text.Encoding]::ASCII.GetBytes('abc'))
+        Get-FileSha256 -Path $file | Should -Be 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
+    }
+
+    It 'czyta plik otwarty przez inny proces (współdzielenie)' {
+        $file = Join-Path $TestDrive 'locked.bin'
+        $writer = [System.IO.File]::Open($file, 'Create', 'Write', 'ReadWrite')
+        try { { Get-FileSha256 -Path $file } | Should -Not -Throw } finally { $writer.Dispose() }
+    }
+}
+
 Describe 'Zapis raportów i indeks' {
     BeforeEach { $script:Dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')) }
 

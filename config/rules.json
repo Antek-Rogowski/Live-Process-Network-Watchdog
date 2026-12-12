@@ -6,7 +6,7 @@
     "Office": ["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "msaccess.exe", "mspub.exe"],
     "Shells": ["cmd.exe", "powershell.exe", "pwsh.exe"],
     "NetExempt": ["svchost.exe", "System", "MsMpEng.exe", "OneDrive.exe", "Dropbox.exe", "Code.exe", "claude.exe", "msedgewebview2.exe", "ms-teams.exe", "Teams.exe", "slack.exe", "Discord.exe", "Spotify.exe", "steam.exe", "steamwebhelper.exe", "Zoom.exe", "Notion.exe"],
-    "IoExempt": ["MsMpEng.exe", "SearchIndexer.exe", "TiWorker.exe", "OneDrive.exe", "MsSense.exe", "defrag.exe"]
+    "IoExempt": ["MsMpEng.exe", "SearchIndexer.exe", "TiWorker.exe", "TrustedInstaller.exe", "OneDrive.exe", "MsSense.exe", "defrag.exe", "msiexec.exe", "robocopy.exe", "xcopy.exe", "7z.exe", "git.exe", "node.exe", "npm.exe", "dotnet.exe", "msbuild.exe", "cl.exe", "link.exe", "docker.exe", "com.docker.backend.exe", "vmmem", "vmmemWSL"]
   },
   "rules": [
     {
@@ -45,6 +45,7 @@
       "dnsMemoryMinutes": 10,
       "maxProcessAgeSeconds": 600,
       "excludeProcesses": ["@NetExempt", "@Browsers"],
+      "excludePaths": ["%SystemRoot%\\System32\\*", "%SystemRoot%\\SysWOW64\\*", "%SystemRoot%\\SystemApps\\*", "%ProgramFiles%\\WindowsApps\\*"],
       "excludePorts": [53, 853, 123],
       "excludeCidrs": []
     },
@@ -56,8 +57,9 @@
       "severity": "Critical",
       "action": "Suspend",
       "mitre": ["T1486"],
-      "description": "Gwałtowny wzrost liczby operacji zapisu na sekundę (symulacja zachowania ransomware szyfrującego pliki).",
-      "minWriteOpsPerSec": 1500,
+      "description": "Gwałtowny wzrost liczby operacji zapisu na sekundę u świeżo uruchomionego procesu (symulacja zachowania ransomware szyfrującego pliki). Długo działające programy (Docker, IDE, indeksery) są pomijane przez limit wieku procesu.",
+      "maxProcessAgeSeconds": 600,
+      "minWriteOpsPerSec": 5000,
       "baselineMultiplier": 8,
       "consecutiveSamples": 2,
       "excludeProcesses": ["@IoExempt"]

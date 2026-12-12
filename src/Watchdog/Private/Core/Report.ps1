@@ -31,6 +31,21 @@ function Write-JsonAtomic {
     }
 }
 
+function Get-FileSha256 {
+    <#
+    .SYNOPSIS
+        SHA-256 pliku (wielkie litery hex) liczone przez .NET - bez modułu Microsoft.PowerShell.Utility.
+        Plik otwieramy ze współdzieleniem, bo to zwykle uruchomiony (więc używany) plik exe.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return ([System.BitConverter]::ToString($sha.ComputeHash($stream))) -replace '-', '' }
+    finally { $sha.Dispose(); $stream.Dispose() }
+}
+
 function New-IncidentId {
     <# .SYNOPSIS Identyfikator incydentu: znacznik czasu + 4 losowe znaki, np. 20261210T201530Z-4f2a. #>
     [CmdletBinding()]

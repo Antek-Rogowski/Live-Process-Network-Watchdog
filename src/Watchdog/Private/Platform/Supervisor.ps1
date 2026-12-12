@@ -170,12 +170,11 @@ function Update-RulesIfChanged {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Context)
 
-    $events = @(Get-Event -ErrorAction SilentlyContinue | Where-Object { $_.SourceIdentifier -like 'Watchdog.Rules.*' })
-    if ($events.Count -eq 0) { return }
-    $events | Remove-Event
+    if (-not (Get-Event -SourceIdentifier 'Watchdog.Rules.*' -ErrorAction SilentlyContinue)) { return }
+    Get-Event -SourceIdentifier 'Watchdog.Rules.*' -ErrorAction SilentlyContinue | Remove-Event
 
     Start-Sleep -Milliseconds 300   # edytory zapisują plik kilkoma zdarzeniami - czekamy aż się uspokoi
-    Get-Event -ErrorAction SilentlyContinue | Where-Object { $_.SourceIdentifier -like 'Watchdog.Rules.*' } | Remove-Event
+    Get-Event -SourceIdentifier 'Watchdog.Rules.*' -ErrorAction SilentlyContinue | Remove-Event
 
     try {
         $Context.Rules = Import-WatchdogRules -Path $Context.Paths.Rules

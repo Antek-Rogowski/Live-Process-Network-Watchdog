@@ -50,6 +50,37 @@ function Resolve-SubjectInfo {
     return [pscustomobject]@{ Path = $path; StartTime = [long]$start }
 }
 
+function Set-IoSampleContext {
+    <#
+    .SYNOPSIS
+        Dopisuje do próbek I/O informacje potrzebne regule: wiek procesu (AgeSeconds) oraz - w okresie
+        nauki po starcie demona - flagę Learning dla procesów istniejących już przed startem.
+        Proces uruchomiony po starcie demona od razu podlega detekcji, więc atak rozpoczęty tuż po
+        starcie nie zdąży "nauczyć" detektora swojego poziomu zapisów.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Context,
+        [AllowEmptyCollection()]$Samples,
+        [Parameter(Mandatory)][hashtable]$State,
+        [Parameter(Mandatory)][datetime]$ObservedAt
+    )
+
+    $learningWindow = ($ObservedAt - $State.StartedAt).TotalSeconds -lt $Context.Settings.ioLearningSeconds
+    $nowFileTime = $ObservedAt.ToFileTimeUtc()
+    foreach ($sample in @($Samples)) {
+        $entry = Get-ProcessCacheEntry -Context $Context -ProcessId $sample.ProcessId
+        $start = if ($entry) { [long]$entry.StartTime } else { 0 }
+        $age = if ($start -gt 0) { ($nowFileTime - $start) / 1e7 } else { $null }
+        Add-Member -InputObject $sample -NotePropertyName AgeSeconds -NotePropertyValue $age -Force
+        if ($learningWindow) {
+            # Brak czasu startu = nie mamy dowodu, że proces jest nowy, więc traktujemy go jak istniejący.
+            $existing = ($start -le 0) -or ($start -lt $State.StartedFileTime)
+            Add-Member -InputObject $sample -NotePropertyName Learning -NotePropertyValue $existing -Force
+        }
+    }
+}
+
 function Find-DetectionsForMessage {
     <# .SYNOPSIS Dobiera reguły do jednego zdarzenia z kolejki i zwraca listę wykryć. #>
     [CmdletBinding()]
@@ -74,15 +105,19 @@ function Find-DetectionsForMessage {
         'Connection' {
             $process = Get-OrAddProcessInfo -Context $Context -ProcessId $Message.ProcessId
             if ($null -eq $process) { return }
+            # Procesy zastane przy starcie mają w cache pustą ścieżkę - uzupełniamy ją na żądanie (ok. 50 us).
+            if (-not $process.Path) { $process.Path = [Watchdog.Native.NativeMethods]::GetImagePath($process.ProcessId) }
             $refresh = { Update-DnsMemoryFromSystem -Context $Context -State $State }
             Find-ConnectionDetection -Rules $rules -Process $process -Address $Message.RemoteAddress `
                 -Port $Message.RemotePort -DnsMemory $Context.DnsMemory -Refresh $refresh `
                 -ProcessAgeSeconds (Get-ProcessAgeSeconds -Process $process) -ObservedAt $Message.ObservedAt
         }
         'IoBatch' {
-            $learning = ($Message.ObservedAt - $State.StartedAt).TotalSeconds -lt $Context.Settings.ioLearningSeconds
+            # Szybka ścieżka: pusta paczka i brak śledzonych procesów = nic do roboty (większość czasu).
+            if (@($Message.Samples).Count -eq 0 -and $State.IoState.Count -eq 0) { return }
+            Set-IoSampleContext -Context $Context -Samples $Message.Samples -State $State -ObservedAt $Message.ObservedAt
             Find-IoDetection -Rules $rules -Samples $Message.Samples -State $State.IoState `
-                -Alpha $Context.Settings.ioBaselineAlpha -Learning:$learning -ObservedAt $Message.ObservedAt
+                -Alpha $Context.Settings.ioBaselineAlpha -ObservedAt $Message.ObservedAt
         }
     }
 }
@@ -101,6 +136,7 @@ function Invoke-AnalyzerLoop {
         Limiter        = New-StormLimiter
         LastDnsRefresh = $null
         StartedAt      = [datetime]::UtcNow
+        StartedFileTime = [datetime]::UtcNow.ToFileTimeUtc()
     }
     $lastHousekeeping = [datetime]::UtcNow
 
@@ -112,6 +148,7 @@ function Invoke-AnalyzerLoop {
         $Context.Heartbeat['Analyzer'] = [datetime]::UtcNow
         $message = $null
         if ($Context.Events.TryTake([ref]$message, 250)) {
+            $busyClock = [System.Diagnostics.Stopwatch]::StartNew()
             try {
                 Add-WatchdogStat -Context $Context -Name 'Analyzer.Events'
                 foreach ($detection in @(Find-DetectionsForMessage -Context $Context -Message $message -State $state)) {
@@ -119,6 +156,7 @@ function Invoke-AnalyzerLoop {
                 }
             }
             catch { Write-WatchdogLog -Context $Context -Level 'ERROR' -Message "Analyzer: $($_.Exception.Message)" }
+            Add-WatchdogStat -Context $Context -Name 'Analyzer.BusyMs' -By ([int]$busyClock.ElapsedMilliseconds)
         }
 
         if (([datetime]::UtcNow - $lastHousekeeping).TotalSeconds -ge 30) {

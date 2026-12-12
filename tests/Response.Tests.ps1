@@ -112,6 +112,22 @@ Describe 'Invoke-DetectionResponse' {
         $items[-1].Response.Result | Should -Be 'Skipped:StormLimit'
     }
 
+    It 'po okresie ochłodzenia limiter przywraca skonfigurowany tryb Enforce' {
+        $limit = $script:Ctx.Settings.stormLimit.maxSuspensions
+        1..($limit + 1) | ForEach-Object {
+            Invoke-DetectionResponse -Context $script:Ctx -Detection (New-TestDetection -ProcessId (200 + $_)) -State $script:State
+        }
+        $script:Ctx.EffectiveMode | Should -Be 'Audit'
+
+        # symulujemy upływ czasu: burza zaczęła się dawno temu, a okno limitera zdążyło się opróżnić
+        $script:Ctx.StormTrippedAt = [datetime]::UtcNow.AddSeconds(-($script:Ctx.Settings.stormLimit.recoverySeconds + 5))
+        $script:State.Limiter = New-StormLimiter
+        Invoke-DetectionResponse -Context $script:Ctx -Detection (New-TestDetection -ProcessId 999) -State $script:State
+
+        $script:Ctx.EffectiveMode | Should -Be 'Enforce'
+        Should -Invoke Suspend-WatchdogProcess -ParameterFilter { $ProcessId -eq 999 }
+    }
+
     It 'zgłasza błąd odmowy dostępu zamiast udawać sukces' {
         Mock Suspend-WatchdogProcess { [pscustomobject]@{ Ok = $false; Code = 'AccessDenied'; Status = 5 } }
         Invoke-DetectionResponse -Context $script:Ctx -Detection (New-TestDetection) -State $script:State

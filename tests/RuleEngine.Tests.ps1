@@ -4,8 +4,8 @@
     $script:Rules = (Import-WatchdogRules -Path (Join-Path $script:RepoRoot 'config/rules.json')).Rules
     function New-Proc { param([string]$Name, [int]$ProcessId = 100) [pscustomobject]@{ Name = $Name; ProcessId = $ProcessId } }
     function New-Sample {
-        param([double]$Ops, [string]$Name = 'ransom.exe', [int]$ProcessId = 50)
-        [pscustomobject]@{ ProcessId = $ProcessId; Name = $Name; WriteOpsPerSec = $Ops; WriteBytesPerSec = $Ops * 4096 }
+        param([double]$Ops, [string]$Name = 'ransom.exe', [int]$ProcessId = 50, $AgeSeconds = 5)
+        [pscustomobject]@{ ProcessId = $ProcessId; Name = $Name; WriteOpsPerSec = $Ops; WriteBytesPerSec = $Ops * 4096; AgeSeconds = $AgeSeconds }
     }
 }
 
@@ -92,6 +92,21 @@ Describe 'Find-ConnectionDetection' {
                 -DnsMemory $script:Memory -ProcessAgeSeconds 5 -ObservedAt $script:Now).Count | Should -Be 1
     }
 
+    It 'pomija pliki z wykluczonych katalogów (np. System32), ale nie ten sam plik z %TEMP%' {
+        $env:WD_TEST_SYSTEM = 'C:\Windows'
+        $json = '{ "schemaVersion": 1, "groups": {}, "rules": [ { "id": "N1", "name": "net test", "type": "UnresolvedConnection", "excludePaths": ["%WD_TEST_SYSTEM%\\System32\\*"] } ] }'
+        $file = Join-Path $TestDrive 'paths.json'
+        Set-Content $file $json
+        $rules = (Import-WatchdogRules -Path $file).Rules
+        $rules[0].ExcludePaths | Should -Be @('C:\Windows\System32\*')
+
+        $system = [pscustomobject]@{ Name = 'taskhostw.exe'; ProcessId = 7; Path = 'C:\Windows\System32\taskhostw.exe' }
+        $fake = [pscustomobject]@{ Name = 'taskhostw.exe'; ProcessId = 8; Path = 'C:\Users\x\AppData\Local\Temp\taskhostw.exe' }
+        @(Find-ConnectionDetection -Rules $rules -Process $system -Address '45.33.32.156' -Port 443 -DnsMemory $script:Memory -ProcessAgeSeconds 5).Count | Should -Be 0
+        @(Find-ConnectionDetection -Rules $rules -Process $fake -Address '45.33.32.156' -Port 443 -DnsMemory $script:Memory -ProcessAgeSeconds 5).Count | Should -Be 1
+        Remove-Item Env:\WD_TEST_SYSTEM
+    }
+
     It 'pomija stare procesy (reguła dotyczy tylko świeżo uruchomionych)' {
         @(Find-ConnectionDetection -Rules $script:Rules -Process (New-Proc 'evil.exe') -Address '45.33.32.156' -Port 443 `
                 -DnsMemory $script:Memory -ProcessAgeSeconds 3600 -ObservedAt $script:Now).Count | Should -Be 0
@@ -113,19 +128,19 @@ Describe 'Find-IoDetection' {
     BeforeEach { $script:State = @{} }
 
     It 'wykrywa skok dopiero po kilku kolejnych próbkach' {
-        @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 5000) -State $script:State).Count | Should -Be 0
-        @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 5000) -State $script:State).Count | Should -Be 1
+        @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 9000) -State $script:State).Count | Should -Be 0
+        @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 9000) -State $script:State).Count | Should -Be 1
     }
 
     It 'jedna chwilowa próbka nie wystarczy (reset serii)' {
-        [void](Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 5000) -State $script:State)
+        [void](Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 9000) -State $script:State)
         [void](Find-IoDetection -Rules $script:Rules -Samples @() -State $script:State)
-        @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 5000) -State $script:State).Count | Should -Be 0
+        @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 9000) -State $script:State).Count | Should -Be 0
     }
 
     It 'nie reaguje poniżej progu bezwzględnego' {
         1..5 | ForEach-Object {
-            @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 1400) -State $script:State).Count | Should -Be 0
+            @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 4900) -State $script:State).Count | Should -Be 0
         }
     }
 
@@ -143,6 +158,15 @@ Describe 'Find-IoDetection' {
         @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 40000 'db.exe') -State $script:State).Count | Should -Be 1
     }
 
+    It 'próbka oznaczona Learning=true tylko uczy się, a nowy proces (Learning=false) jest wykrywany od razu' {
+        $old = New-Sample 9000 'old.exe' 51;  $old | Add-Member -NotePropertyName Learning -NotePropertyValue $true
+        $new = New-Sample 9000 'new.exe' 52;  $new | Add-Member -NotePropertyName Learning -NotePropertyValue $false
+        [void](Find-IoDetection -Rules $script:Rules -Samples @($old, $new) -State $script:State)
+        $found = @(Find-IoDetection -Rules $script:Rules -Samples @($old, $new) -State $script:State)
+        $found.Count | Should -Be 1
+        $found[0].ProcessName | Should -Be 'new.exe'
+    }
+
     It 'w okresie nauki nie zgłasza skoków' {
         1..5 | ForEach-Object {
             @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 9000) -State $script:State -Learning).Count | Should -Be 0
@@ -152,6 +176,13 @@ Describe 'Find-IoDetection' {
     It 'pomija procesy z wykluczeń' {
         1..4 | ForEach-Object {
             @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 9000 'MsMpEng.exe') -State $script:State).Count | Should -Be 0
+        }
+    }
+
+    It 'pomija długo działające procesy (reguła dotyczy tylko świeżych) i takie o nieznanym wieku' {
+        1..4 | ForEach-Object {
+            @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 90000 'old.exe' 61 3600) -State $script:State).Count | Should -Be 0
+            @(Find-IoDetection -Rules $script:Rules -Samples @(New-Sample 90000 'unknown.exe' 62 $null) -State $script:State).Count | Should -Be 0
         }
     }
 

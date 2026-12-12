@@ -1,4 +1,4 @@
-// WatchdogNative.cs
+﻿// WatchdogNative.cs
 // Cienka warstwa P/Invoke dla demona Watchdog. Kompilowana przez Add-Type.
 // UWAGA: Windows PowerShell 5.1 uzywa kompilatora C# 5 - bez nowszej skladni
 //        (brak "?.", "$\"...\"", "nameof"). Plik tylko ASCII.
@@ -20,21 +20,30 @@ namespace Watchdog.Native
         public int State;
     }
 
-    /// <summary>Wpis z migawki procesow (Toolhelp32).</summary>
+    /// <summary>Wpis z migawki procesow (StartTime = FILETIME utworzenia, 0 gdy nieznany).</summary>
     public class ProcessEntry
     {
         public int ProcessId;
         public int ParentProcessId;
         public string Name;
+        public long StartTime;
     }
 
-    /// <summary>Liczniki zapisu procesu (jedna probka).</summary>
-    public class IoEntry
+    /// <summary>Proces o duzym tempie zapisow w ostatnim okresie probkowania.</summary>
+    public class IoRate
     {
         public int ProcessId;
         public string Name;
-        public ulong WriteOps;
-        public ulong WriteBytes;
+        public double WriteOpsPerSec;
+        public double WriteBytesPerSec;
+    }
+
+    /// <summary>Wynik jednej probki systemu: nowe procesy, zakonczone procesy i procesy z duzym I/O.</summary>
+    public class SampleResult
+    {
+        public ProcessEntry[] Started;
+        public int[] Exited;
+        public IoRate[] Busy;
     }
 
     /// <summary>Wynik operacji na procesie (suspend / resume / kill).</summary>
@@ -43,6 +52,125 @@ namespace Watchdog.Native
         public bool Ok;
         public string Code;   // Done, AccessDenied, NotFound, PidReused, OpenFailed, NtError
         public int Status;    // NTSTATUS albo kod bledu Win32
+    }
+
+    /// <summary>
+    /// Probkuje caly system jednym wywolaniem NtQuerySystemInformation (ok. 3-5 ms) i sam liczy roznice
+    /// miedzy probkami, wiec PowerShell dostaje tylko garstke wynikow, a nie liste ~350 procesow.
+    /// </summary>
+    public class SystemSampler : IDisposable
+    {
+        private class Tracked
+        {
+            public long CreateTime;
+            public string Name;
+            public ulong WriteOps;
+            public ulong WriteBytes;
+            public int Generation;
+        }
+
+        private readonly Dictionary<int, Tracked> known = new Dictionary<int, Tracked>();
+        private readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        private IntPtr buffer = IntPtr.Zero;
+        private int bufferSize = 0;
+        private long lastMs = -1;
+        private int generation = 0;
+        private bool seeded = false;
+
+        public SystemSampler()
+        {
+            if (IntPtr.Size != 8) { throw new NotSupportedException("SystemSampler wymaga 64-bitowego procesu (uzyj 64-bitowego PowerShella)."); }
+        }
+
+        /// <param name="floorOpsPerSec">Procesy ponizej tego tempa zapisow nie trafiaja do wyniku.</param>
+        public SampleResult Sample(double floorOpsPerSec)
+        {
+            NativeMethods.FillProcessInformation(ref buffer, ref bufferSize);
+
+            long nowMs = clock.ElapsedMilliseconds;
+            double seconds = (lastMs < 0) ? 0.0 : (nowMs - lastMs) / 1000.0;
+            lastMs = nowMs;
+            generation++;
+
+            List<ProcessEntry> started = new List<ProcessEntry>();
+            List<IoRate> busy = new List<IoRate>();
+            long offset = 0;
+            while (true)
+            {
+                IntPtr entry = new IntPtr(buffer.ToInt64() + offset);
+                int next = Marshal.ReadInt32(entry, 0);
+                int processId = (int)Marshal.ReadInt64(entry, 80);
+                if (processId > 4) { Track(entry, processId, seconds, floorOpsPerSec, started, busy); }
+                if (next == 0) { break; }
+                offset += next;
+            }
+
+            List<int> exited = new List<int>();
+            foreach (KeyValuePair<int, Tracked> pair in known)
+            {
+                if (pair.Value.Generation != generation) { exited.Add(pair.Key); }
+            }
+            foreach (int processId in exited) { known.Remove(processId); }
+
+            seeded = true;
+            SampleResult result = new SampleResult();
+            result.Started = started.ToArray();
+            result.Exited = exited.ToArray();
+            result.Busy = busy.ToArray();
+            return result;
+        }
+
+        private void Track(IntPtr entry, int processId, double seconds, double floorOpsPerSec, List<ProcessEntry> started, List<IoRate> busy)
+        {
+            long createTime = Marshal.ReadInt64(entry, 32);
+            ulong writeOps = (ulong)Marshal.ReadInt64(entry, 216);
+            ulong writeBytes = (ulong)Marshal.ReadInt64(entry, 240);
+
+            Tracked state;
+            bool isNew = !known.TryGetValue(processId, out state) || state.CreateTime != createTime;   // inny czas startu = PID uzyty ponownie
+            if (isNew)
+            {
+                state = new Tracked();
+                state.CreateTime = createTime;
+                state.Name = NativeMethods.ReadImageName(entry);
+                known[processId] = state;
+                if (seeded)
+                {
+                    ProcessEntry item = new ProcessEntry();
+                    item.ProcessId = processId;
+                    item.ParentProcessId = (int)Marshal.ReadInt64(entry, 88);
+                    item.Name = state.Name;
+                    item.StartTime = createTime;
+                    started.Add(item);
+                }
+            }
+            else if (seconds > 0)
+            {
+                double deltaOps = (writeOps >= state.WriteOps) ? (double)(writeOps - state.WriteOps) : 0.0;
+                double rate = deltaOps / seconds;
+                if (rate >= floorOpsPerSec)
+                {
+                    IoRate io = new IoRate();
+                    io.ProcessId = processId;
+                    io.Name = state.Name;
+                    io.WriteOpsPerSec = rate;
+                    io.WriteBytesPerSec = (writeBytes >= state.WriteBytes) ? (double)(writeBytes - state.WriteBytes) / seconds : 0.0;
+                    busy.Add(io);
+                }
+            }
+
+            state.WriteOps = writeOps;
+            state.WriteBytes = writeBytes;
+            state.Generation = generation;
+        }
+
+        public void Dispose()
+        {
+            if (buffer != IntPtr.Zero) { Marshal.FreeHGlobal(buffer); buffer = IntPtr.Zero; }
+            GC.SuppressFinalize(this);
+        }
+
+        ~SystemSampler() { Dispose(); }
     }
 
     public static class NativeMethods
@@ -59,6 +187,8 @@ namespace Watchdog.Native
         private const int STATE_SYN_SENT = 3;
         private const int STATE_ESTABLISHED = 5;
         private const uint TH32CS_SNAPPROCESS = 0x00000002;
+        private const int SystemProcessInformation = 5;
+        private const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
 
         // ---------- importy ----------
 
@@ -67,6 +197,9 @@ namespace Watchdog.Native
 
         [DllImport("ntdll.dll")]
         private static extern int NtResumeProcess(IntPtr processHandle);
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int length, out int returnLength);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint access, bool inheritHandle, int processId);
@@ -79,9 +212,6 @@ namespace Watchdog.Native
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetProcessTimes(IntPtr processHandle, out long creation, out long exit, out long kernel, out long user);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool GetProcessIoCounters(IntPtr processHandle, out IoCounters counters);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool QueryFullProcessImageName(IntPtr processHandle, int flags, StringBuilder exeName, ref int size);
@@ -97,17 +227,6 @@ namespace Watchdog.Native
 
         [DllImport("iphlpapi.dll", SetLastError = true)]
         private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool sort, int family, int tableClass, uint reserved);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct IoCounters
-        {
-            public ulong ReadOperationCount;
-            public ulong WriteOperationCount;
-            public ulong OtherOperationCount;
-            public ulong ReadTransferCount;
-            public ulong WriteTransferCount;
-            public ulong OtherTransferCount;
-        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct ProcessEntry32
@@ -227,7 +346,85 @@ namespace Watchdog.Native
 
         // ---------- migawka procesow ----------
 
+        /// <summary>
+        /// Lista procesow (PID, PID rodzica, nazwa, czas startu). Na x64 jednym wywolaniem
+        /// NtQuerySystemInformation, inaczej przez Toolhelp32 (wolniej, bez czasu startu).
+        /// </summary>
         public static ProcessEntry[] GetProcessSnapshot()
+        {
+            if (IntPtr.Size == 8)
+            {
+                IntPtr buffer = IntPtr.Zero;
+                int size = 0;
+                try
+                {
+                    FillProcessInformation(ref buffer, ref size);
+                    return ParseSnapshot(buffer);
+                }
+                catch (InvalidOperationException) { }
+                finally { if (buffer != IntPtr.Zero) { Marshal.FreeHGlobal(buffer); } }
+            }
+            return SnapshotViaToolhelp();
+        }
+
+        // Uklad SYSTEM_PROCESS_INFORMATION na x64: NextEntryOffset @0, CreateTime @32, ImageName(UNICODE_STRING) @56,
+        // UniqueProcessId @80, InheritedFromUniqueProcessId @88, WriteOperationCount @216, WriteTransferCount @240.
+        internal static void FillProcessInformation(ref IntPtr buffer, ref int size)
+        {
+            if (buffer == IntPtr.Zero)
+            {
+                size = 1024 * 1024;
+                buffer = Marshal.AllocHGlobal(size);
+            }
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                int needed;
+                int status = NtQuerySystemInformation(SystemProcessInformation, buffer, size, out needed);
+                if (status == 0) { return; }
+                if (status != STATUS_INFO_LENGTH_MISMATCH)
+                {
+                    throw new InvalidOperationException("NtQuerySystemInformation: 0x" + status.ToString("X"));
+                }
+                Marshal.FreeHGlobal(buffer);
+                size = Math.Max(size * 2, needed + 65536);
+                buffer = Marshal.AllocHGlobal(size);
+            }
+            throw new InvalidOperationException("NtQuerySystemInformation: bufor ciagle za maly");
+        }
+
+        internal static string ReadImageName(IntPtr entry)
+        {
+            int bytes = (ushort)Marshal.ReadInt16(entry, 56);
+            IntPtr text = Marshal.ReadIntPtr(entry, 64);
+            if (bytes == 0 || text == IntPtr.Zero) { return string.Empty; }
+            return Marshal.PtrToStringUni(text, bytes / 2);
+        }
+
+        private static ProcessEntry[] ParseSnapshot(IntPtr buffer)
+        {
+            List<ProcessEntry> list = new List<ProcessEntry>();
+            long offset = 0;
+            while (true)
+            {
+                IntPtr entry = new IntPtr(buffer.ToInt64() + offset);
+                int next = Marshal.ReadInt32(entry, 0);
+                int processId = (int)Marshal.ReadInt64(entry, 80);
+                if (processId > 4)
+                {
+                    ProcessEntry item = new ProcessEntry();
+                    item.ProcessId = processId;
+                    item.ParentProcessId = (int)Marshal.ReadInt64(entry, 88);
+                    item.Name = ReadImageName(entry);
+                    item.StartTime = Marshal.ReadInt64(entry, 32);
+                    list.Add(item);
+                }
+                if (next == 0) { break; }
+                offset += next;
+            }
+            return list.ToArray();
+        }
+
+        private static ProcessEntry[] SnapshotViaToolhelp()
         {
             List<ProcessEntry> list = new List<ProcessEntry>();
             IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -248,33 +445,6 @@ namespace Watchdog.Native
                 }
             }
             finally { CloseHandle(snapshot); }
-            return list.ToArray();
-        }
-
-        // ---------- liczniki I/O ----------
-
-        /// <summary>Jedna probka licznikow zapisu wszystkich dostepnych procesow.</summary>
-        public static IoEntry[] SampleWriteCounters()
-        {
-            List<IoEntry> list = new List<IoEntry>();
-            foreach (ProcessEntry process in GetProcessSnapshot())
-            {
-                if (process.ProcessId <= 4) { continue; }
-                IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process.ProcessId);
-                if (handle == IntPtr.Zero) { continue; }
-                try
-                {
-                    IoCounters counters;
-                    if (!GetProcessIoCounters(handle, out counters)) { continue; }
-                    IoEntry item = new IoEntry();
-                    item.ProcessId = process.ProcessId;
-                    item.Name = process.Name;
-                    item.WriteOps = counters.WriteOperationCount;
-                    item.WriteBytes = counters.WriteTransferCount;
-                    list.Add(item);
-                }
-                finally { CloseHandle(handle); }
-            }
             return list.ToArray();
         }
 

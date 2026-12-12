@@ -1,5 +1,8 @@
-﻿# Sampler.ps1 - worker próbkujący co kilkaset ms: połączenia TCP, liczniki zapisu I/O,
-# a rzadziej - migawkę procesów (siatka bezpieczeństwa dla zdarzeń ETW, które mogły się zgubić).
+﻿# Sampler.ps1 - worker próbkujący co kilkaset ms:
+#   - połączenia TCP (nowe połączenia z adresami publicznymi),
+#   - jedna próbka systemu (SystemSampler w C#): nowe i zakończone procesy oraz procesy z dużym I/O zapisu.
+# Różnice między próbkami liczy kod C#, więc PowerShell obsługuje tylko garstkę wyników (to oszczędza CPU).
+# Wykrywanie nowych procesów jest tu "siatką bezpieczeństwa" dla ETW (a w trybie bez administratora - jedynym źródłem).
 
 function Get-NewConnectionEvent {
     <#
@@ -39,75 +42,25 @@ function Get-NewConnectionEvent {
     }
 }
 
-function Get-IoBatchEvent {
+function Register-SampledProcess {
     <#
     .SYNOPSIS
-        Liczy zapisy/s każdego procesu jako różnicę między próbkami. Do analizy trafiają tylko
-        procesy powyżej progu "floor", żeby kolejka nie była zalewana setkami nudnych wpisów.
-    .PARAMETER State
-        Hashtable ze stanem poprzedniej próbki (Previous: pid -> [ops, bytes]; Time).
+        Obsługuje proces zauważony przez próbkowanie: jeśli ETW go jeszcze nie zgłosiło, trafia do cache
+        i jako zdarzenie "ProcessStart" do analizy. Czas reakcji liczymy od utworzenia procesu.
     #>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][AllowEmptyCollection()][hashtable]$State,
-        [Parameter(Mandatory)][datetime]$Now,
-        [Parameter(Mandatory)][double]$FloorOps
-    )
+    param([Parameter(Mandatory)]$Context, [Parameter(Mandatory)]$Started)
 
-    $samples = New-Object System.Collections.Generic.List[object]
-    $next = @{}
-    $seconds = 0.0
-    if ($State.Time) { $seconds = ($Now - $State.Time).TotalSeconds }
+    $cached = Get-ProcessCacheEntry -Context $Context -ProcessId $Started.ProcessId
+    if ($cached -and $cached.StartTime -eq $Started.StartTime) { return }   # ETW był pierwszy
 
-    foreach ($entry in [Watchdog.Native.NativeMethods]::SampleWriteCounters()) {
-        $next[$entry.ProcessId] = @([double]$entry.WriteOps, [double]$entry.WriteBytes)
-        $previous = $State.Previous[$entry.ProcessId]
-        if ($null -eq $previous -or $seconds -le 0) { continue }
-
-        # Ujemna różnica = PID został użyty ponownie przez nowy proces.
-        $opsPerSec = [Math]::Max(0.0, ($next[$entry.ProcessId][0] - $previous[0]) / $seconds)
-        if ($opsPerSec -lt $FloorOps) { continue }
-
-        $bytesPerSec = [Math]::Max(0.0, ($next[$entry.ProcessId][1] - $previous[1]) / $seconds)
-        $samples.Add([pscustomobject]@{
-                ProcessId        = $entry.ProcessId
-                Name             = $entry.Name
-                WriteOpsPerSec   = $opsPerSec
-                WriteBytesPerSec = $bytesPerSec
-            })
-    }
-    $State.Previous = $next
-    $State.Time = $Now
-
-    return [pscustomobject]@{ Kind = 'IoBatch'; Samples = $samples.ToArray(); ObservedAt = $Now }
-}
-
-function Invoke-ProcessReconcile {
-    <#
-    .SYNOPSIS
-        Porównuje migawkę procesów z cache. Procesy, których nie widzieliśmy w ETW, trafiają
-        do analizy jako "ProcessStart" ze źródłem Reconcile.
-    #>
-    [CmdletBinding()]
-    param([Parameter(Mandatory)]$Context)
-
-    $native = [Watchdog.Native.NativeMethods]
-    $live = @{}
-    foreach ($process in $native::GetProcessSnapshot()) {
-        $live[$process.ProcessId] = $true
-        $cached = Get-ProcessCacheEntry -Context $Context -ProcessId $process.ProcessId
-        $isKnown = $cached -and $cached.State -eq 'running' -and
-            $cached.ParentProcessId -eq $process.ParentProcessId -and $cached.Name -eq $process.Name
-        if ($isKnown) { continue }
-
-        $entry = Set-ProcessCacheEntry -Context $Context -ProcessId $process.ProcessId `
-            -ParentProcessId $process.ParentProcessId -Name $process.Name `
-            -Path $native::GetImagePath($process.ProcessId) -StartTime $native::GetStartTime($process.ProcessId)
-        $message = [pscustomobject]@{ Kind = 'ProcessStart'; Process = $entry; ObservedAt = [datetime]::UtcNow; Source = 'Reconcile' }
-        Add-WatchdogStat -Context $Context -Name 'Sampler.ReconcileFound'
-        Publish-WatchdogEvent -Context $Context -Message $message -Source 'Sampler'
-    }
-    Update-ProcessCacheLiveness -Context $Context -LivePids $live
+    $entry = Set-ProcessCacheEntry -Context $Context -ProcessId $Started.ProcessId `
+        -ParentProcessId $Started.ParentProcessId -Name $Started.Name `
+        -Path ([Watchdog.Native.NativeMethods]::GetImagePath($Started.ProcessId)) -StartTime $Started.StartTime
+    $observed = ConvertTo-ObservedTime -FileTime ([uint64]$Started.StartTime) -Received ([datetime]::UtcNow)
+    $message = [pscustomobject]@{ Kind = 'ProcessStart'; Process = $entry; ObservedAt = $observed; Source = 'Sampler' }
+    Add-WatchdogStat -Context $Context -Name 'Sampler.ProcessesFound'
+    Publish-WatchdogEvent -Context $Context -Message $message -Source 'Sampler'
 }
 
 function Invoke-SamplerLoop {
@@ -121,35 +74,42 @@ function Invoke-SamplerLoop {
 
     $settings = $Context.Settings
     $seenConnections = @{}
-    $ioState = @{ Previous = @{}; Time = $null }
+    $sampler = New-Object Watchdog.Native.SystemSampler
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $lastReconcile = $clock.ElapsedMilliseconds
+    $lastCleanup = $clock.ElapsedMilliseconds
     $firstTick = $true
-    # Bez śladu ETW (tryb deweloperski) nowe procesy wykrywamy tylko tą drogą - więc częściej.
-    $reconcileMs = $settings.reconcileIntervalSec * 1000
-    if ($Context.NoEtw) { $reconcileMs = [Math]::Min($reconcileMs, 500) }
 
-    while (-not $Context.StopEvent.IsSet) {
-        $tickStart = $clock.ElapsedMilliseconds
-        $Context.Heartbeat['Sampler'] = [datetime]::UtcNow
+    try {
+        while (-not $Context.StopEvent.IsSet) {
+            $tickStart = $clock.ElapsedMilliseconds
+            $Context.Heartbeat['Sampler'] = [datetime]::UtcNow
 
-        try {
-            $now = [datetime]::UtcNow
-            foreach ($message in @(Get-NewConnectionEvent -Seen $seenConnections -Now $now -Seed:$firstTick)) {
-                Publish-WatchdogEvent -Context $Context -Message $message -Source 'Sampler'
+            try {
+                $now = [datetime]::UtcNow
+                foreach ($message in @(Get-NewConnectionEvent -Seen $seenConnections -Now $now -Seed:$firstTick)) {
+                    Publish-WatchdogEvent -Context $Context -Message $message -Source 'Sampler'
+                }
+
+                $sample = $sampler.Sample($settings.ioReportFloorOps)
+                foreach ($started in $sample.Started) { Register-SampledProcess -Context $Context -Started $started }
+                foreach ($processId in $sample.Exited) { Set-ProcessCacheExited -Context $Context -ProcessId $processId }
+
+                # Jedna paczka I/O na próbkę (także pusta) - analizator potrzebuje jej do wygaszania bazy.
+                $batch = [pscustomobject]@{ Kind = 'IoBatch'; Samples = $sample.Busy; ObservedAt = [datetime]::UtcNow }
+                Publish-WatchdogEvent -Context $Context -Message $batch -Source 'Sampler'
+
+                if (($clock.ElapsedMilliseconds - $lastCleanup) -ge 5000) {
+                    $lastCleanup = $clock.ElapsedMilliseconds
+                    Remove-StaleProcessCacheEntry -Context $Context
+                }
             }
-            Publish-WatchdogEvent -Context $Context -Source 'Sampler' `
-                -Message (Get-IoBatchEvent -State $ioState -Now ([datetime]::UtcNow) -FloorOps $settings.ioReportFloorOps)
+            catch { Write-WatchdogLog -Context $Context -Level 'ERROR' -Message "Sampler: $($_.Exception.Message)" }
+            $firstTick = $false
+            Add-WatchdogStat -Context $Context -Name 'Sampler.BusyMs' -By ([int]($clock.ElapsedMilliseconds - $tickStart))
 
-            if (($clock.ElapsedMilliseconds - $lastReconcile) -ge $reconcileMs) {
-                $lastReconcile = $clock.ElapsedMilliseconds
-                Invoke-ProcessReconcile -Context $Context
-            }
+            $wait = $settings.samplingIntervalMs - ($clock.ElapsedMilliseconds - $tickStart)
+            [void]$Context.StopEvent.Wait([int][Math]::Max(10, $wait))
         }
-        catch { Write-WatchdogLog -Context $Context -Level 'ERROR' -Message "Sampler: $($_.Exception.Message)" }
-        $firstTick = $false
-
-        $wait = $settings.samplingIntervalMs - ($clock.ElapsedMilliseconds - $tickStart)
-        [void]$Context.StopEvent.Wait([int][Math]::Max(10, $wait))
     }
+    finally { $sampler.Dispose() }
 }

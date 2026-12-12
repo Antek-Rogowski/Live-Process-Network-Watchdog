@@ -1,17 +1,16 @@
 ﻿{
   "mode": "Audit",
   "sloMs": 2000,
-  "samplingIntervalMs": 500,
-  "reconcileIntervalSec": 5,
+  "samplingIntervalMs": 250,
   "queueCapacity": 2048,
-  "ioReportFloorOps": 100,
+  "ioReportFloorOps": 500,
   "ioBaselineAlpha": 0.2,
   "ioLearningSeconds": 15,
   "cooldownSeconds": 60,
   "allowlistTtlMinutes": 480,
   "dnsMemoryMinutes": 10,
   "toast": { "enabled": true },
-  "stormLimit": { "maxSuspensions": 5, "windowSeconds": 60 },
+  "stormLimit": { "maxSuspensions": 10, "windowSeconds": 60, "recoverySeconds": 120 },
   "retention": { "maxReports": 500, "maxAgeDays": 30 },
   "paths": { "reports": "reports", "logs": "logs", "state": "state" }
 }

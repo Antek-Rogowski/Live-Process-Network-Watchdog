@@ -19,7 +19,7 @@ Demon przeznaczony do działania na systemie operacyjnym Windows, który w **cza
 | **R001** | `ProcessLineage` | `cmd.exe` / `powershell.exe` uruchomione przez **przeglądarkę** | T1059 |
 | **R002** | `ProcessLineage` | `cmd.exe` / `powershell.exe` uruchomione przez **pakiet Office** | T1204.002, T1059 |
 | **R003** | `UnresolvedConnection` | **świeży** proces łączy się z publicznym IP, którego **nie było w DNS** | T1071 |
-| **R004** | `IoWriteSpike` | **nagły skok zapisów** na dysk (symulacja zachowania ransomware) | T1486 |
+| **R004** | `IoWriteSpike` | **nagły skok zapisów** na dysk u **świeżego** procesu (symulacja zachowania ransomware) | T1486 |
 
 Reguły przechowywane są w [config/rules.json](config/rules.json) (schemat: [rules.schema.json](config/rules.schema.json)). Błędny plik nie zatrzymuje demona: zostają ostatnie poprawne reguły, a błąd zapisywany jest w logu.
 
@@ -47,7 +47,7 @@ flowchart LR
 ```
 
 * **Ścieżka krytyczna jest krótka.** Wykrycie → decyzja → `NtSuspendProcess` dzieje się w Analyzerze w milisekundach. Bardziej czasochłonne akcje (CIM, SHA-256, budowa drzewa, toast, zapis JSON) wykonuje osobny Reporter *po* wstrzymaniu procesu.
-* **Zdarzenia na żywo, nie polling:** start procesu przychodzi z ETW (`Win32_ProcessStartTrace`). Sieć i I/O próbkowane są co 500 ms. Dodatkowo co 5 s „reconcile” porównuje migawkę procesów z cache i wyłapuje to, co ETW mogło zgubić.
+* **Zdarzenia na żywo, nie polling:** start procesu przychodzi z ETW (`Win32_ProcessStartTrace`). Sieć i I/O próbkowane są co 250 ms. To samo próbkowanie (jedno wywołanie `NtQuerySystemInformation`, różnice liczy kod C#) wykrywa też nowe procesy, więc działa jako siatka bezpieczeństwa dla zdarzeń ETW, które mogły się zgubić.
 * **Przycisk w toaście → decyzja:** przyciski używają aktywacji protokołem `watchdog://allow/<id>/<nonce>`. Handler wysyła decyzję do demona nazwanym potokiem (ACL tylko dla bieżącego użytkownika, jednorazowy token na incydent).
 
 ## Szybki start
@@ -71,12 +71,14 @@ powershell -ExecutionPolicy Bypass -File .\Watchdog.ps1 -Start -Foreground -Mode
 Przykładowy wynik symulatora (tryb `Enforce`, test na żywo):
 
 ```
-  > Lineage  WSTRZYMANY po  484 ms  [OK < 2000 ms]
-  > Network  WSTRZYMANY po  854 ms  [OK < 2000 ms]
-  > IoSpike  WSTRZYMANY po 1470 ms  [OK < 2000 ms]
+  > Lineage  WSTRZYMANY po  210 ms od początku anomalii  [OK < 2000 ms]  (start procesu testowego: 310 ms | wg raportu demona: 176 ms)
+  > Network  WSTRZYMANY po  807 ms od początku anomalii  [OK < 2000 ms]  (start procesu testowego: 2626 ms | wg raportu demona: 19 ms)
+  > IoSpike  WSTRZYMANY po  948 ms od początku anomalii  [OK < 2000 ms]  (start procesu testowego: 2234 ms | wg raportu demona: 17 ms)
 ```
 
-Wartości to czas „od uruchomienia procesu do jego wstrzymania” (z uruchamianiem PowerShella włącznie). Czas samego demona (od zaobserwowania anomalii do `NtSuspendProcess`) zapisywany jest w raporcie jako `reactionMs` i wynosił w testach **17–100 ms**.
+**Co dokładnie mierzymy.** Czas reakcji liczymy od *początku anomalii*, nie od uruchomienia procesu testowego: dla `Lineage` od utworzenia procesu potomnego, dla `Network` i `IoSpike` od znacznika, który proces testowy zapisuje tuż przed pierwszym połączeniem lub pętlą zapisów. Samo uruchomienie `powershell.exe` potrafi trwać 0,5–3 s (zimny start, antywirus) i nie jest opóźnieniem Watchdoga, dlatego symulator pokazuje je osobno jako „start procesu testowego”. Trzeci czas, „wg raportu demona”, to `reactionMs` z raportu JSON: od zaobserwowania anomalii do `NtSuspendProcess` (w testach **10–180 ms**).
+
+Opóźnienie wynika z częstotliwości próbkowania: sieć i I/O sprawdzane są co 250 ms, a reguła I/O wymaga 2 kolejnych próbek. Dlatego `Network` i `IoSpike` reagują w ułamku sekundy, a nie w milisekundach jak `Lineage` przy zdarzeniu ETW.
 
 Pozostałe polecenia:
 
@@ -114,7 +116,7 @@ Drzewo zaczyna się od najwyższego przodka podejrzanego procesu (z pominięciem
 * **Procesy chronione** (`lsass`, `csrss`, `winlogon`, `explorer`, …) nigdy nie są wstrzymywane. Ochrona działa tylko dla plików z katalogu Windows, więc podróbka `lsass.exe` z `%TEMP%` chroniona *nie jest*. Chroniony jest też sam demon i jego przodkowie.
 * **Tożsamość procesu to (PID, czas startu)**, dzięki czemu opóźniona decyzja z toastu nie trafi w inny proces o tym samym PID.
 * **Martwy Watchdog nie zamraża systemu:** przy zatrzymaniu demon wznawia wszystkie oczekujące procesy, a ich listę trzyma w `state/pending.json`, więc po awarii następny start też je wznowi.
-* **Limiter burzy:** po przekroczeniu `stormLimit` (domyślnie 5 wstrzymań/min) demon sam przechodzi w tryb `Audit` i zgłasza alarm. Chroni to przed DoS przez zalew „podejrzanych” procesów albo błędną regułą.
+* **Limiter burzy:** po przekroczeniu `stormLimit` (domyślnie 10 wstrzymań/min) demon sam przechodzi w tryb `Audit` na 120 s i zgłasza alarm, po czym wraca do skonfigurowanego trybu. Chroni to przed DoS przez zalew „podejrzanych” procesów albo błędną regułą.
 * **Cooldown i allowlista:** ten sam (reguła, PID) nie generuje lawiny alertów, a „Zezwól” dodaje wyjątek na `allowlistTtlMinutes` (klucz: reguła + ścieżka rodzica + ścieżka procesu).
 * **Brak odpowiedzi na toast = proces zostaje wstrzymany** (bezpieczniej niż wznowić).
 * **Przeciążenie:** kolejki są ograniczone, nadmiar zdarzeń jest odrzucany i liczony (`*.Dropped`), pamięć nie rośnie bez końca. Worker, który padnie, jest restartowany z rosnącym opóźnieniem.
@@ -122,17 +124,24 @@ Drzewo zaczyna się od najwyższego przodka podejrzanego procesu (z pominięciem
 * **Wzorce reguł** to wildcardy (`-like`), nie regexy, więc nie ma ReDoS. Plik reguł jest walidowany przy wczytaniu.
 * **Dashboard:** kontener bez roota, system plików tylko do odczytu, `cap_drop: ALL`, limity zasobów, CSP bez `unsafe-inline`, wszystkie dane wstawiane jako tekst (nie `innerHTML`), dostępny tylko z `127.0.0.1`, katalog `reports/` zamontowany `:ro`.
 
+## Wydajność
+
+* Jedno próbkowanie systemu (`NtQuerySystemInformation`) trwa ok. 3–5 ms i zwraca naraz nowe procesy, zakończone procesy oraz tempo zapisów. Różnice między próbkami liczy kod C#, więc PowerShell dostaje tylko garstkę wyników (to obniżyło zużycie CPU w spoczynku z ok. 50% do **ok. 5% jednego rdzenia**).
+* Ciężkie operacje (CIM, SHA-256, drzewo procesów, toast, zapis JSON) wykonuje osobny wątek *po* wstrzymaniu procesu.
+* Zajętość wątków widać w `Watchdog.ps1 -Status` (liczniki `*.BusyMs`).
+
 ## Ograniczenia
 
 * **DNS jest sprawdzany na poziomie adresu IP**, nie procesu. Aplikacje z własnym resolverem (Chromium/Electron, DoH) omijają systemowy cache DNS, dlatego R003 dotyczy tylko procesów młodszych niż `maxProcessAgeSeconds` i ma listę wyjątków `@NetExempt`.
-* **Czas reakcji reguły I/O** obejmuje `consecutiveSamples` próbek (domyślnie 2 × 500 ms). Po starcie demon przez `ioLearningSeconds` tylko uczy się bazowego poziomu zapisów.
+* **Reguła I/O (R004) jest heurystyką.** Progi (`minWriteOpsPerSec`, `maxProcessAgeSeconds`, lista `@IoExempt`) dobiera się do środowiska: programy intensywnie piszące po dysku (kompilatory, Docker, instalatory) potrafią je przekroczyć, dlatego domyślnie reguła dotyczy tylko procesów młodszych niż 10 minut i ma listę wyjątków. Zaczynaj od trybu `Audit`.
+* **Czas reakcji reguły I/O** obejmuje `consecutiveSamples` próbek (domyślnie 2 × 250 ms). Po starcie demon przez `ioLearningSeconds` tylko uczy się bazowego poziomu zapisów.
 * `NtSuspendProcess` jest nieudokumentowanym (choć od lat stabilnym) API. Procesy chronione (PPL) zwrócą odmowę dostępu, co trafia do raportu jako `AccessDenied`.
-* Ślad ETW wymaga administratora. Bez niego (`-AllowNonElevated`) nowe procesy wykrywa tylko „reconcile” (co ~0,5 s), a zasięg ogranicza się do procesów bieżącego użytkownika.
+* Ślad ETW wymaga administratora. Bez niego (`-AllowNonElevated`) nowe procesy wykrywa tylko próbkowanie (co 250 ms), a zasięg ogranicza się do procesów bieżącego użytkownika.
 
 ## Testy
 
 ```powershell
-.\build.ps1 -Task Test          # Docker: PSScriptAnalyzer + 128 testów Pester 5 (Linux, pwsh 7)
+.\build.ps1 -Task Test          # Docker: PSScriptAnalyzer + 134 testy Pester 5 (Linux, pwsh 7)
 .\build.ps1 -Task TestLocal     # bez Dockera (potrzebny pwsh 7 + Pester 5)
 .\build.ps1 -Task Integration   # NA ŻYWO na Windows: prawdziwy demon + symulator (najlepiej jako administrator)
 ```
@@ -161,9 +170,9 @@ tests/                       Pester 5 (+ tests/Integration na żywo)
 |---|---|---|
 | `mode` | `Audit` | `Audit` = tylko zgłaszaj, `Enforce` = wstrzymuj |
 | `sloMs` | `2000` | cel czasu reakcji (`sloMet` w raporcie) |
-| `samplingIntervalMs` | `500` | okres próbkowania sieci i I/O |
+| `samplingIntervalMs` | `250` | okres próbkowania sieci, I/O i nowych procesów |
 | `ioLearningSeconds` | `15` | okres nauki bazy I/O po starcie |
 | `cooldownSeconds` | `60` | tłumienie powtórzeń (reguła, PID) |
 | `allowlistTtlMinutes` | `480` | jak długo obowiązuje „Zezwól” |
-| `stormLimit` | `5` / `60 s` | limiter burzy wstrzymań |
+| `stormLimit` | `10` / `60 s` / `120 s` | limiter burzy: próg wstrzymań, okno, czas w trybie `Audit` |
 | `retention` | `500` / `30 d` | ile raportów i jak długo je trzymać |

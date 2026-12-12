@@ -11,17 +11,16 @@ function Get-DefaultSettings {
     return @{
         mode                = 'Audit'       # Audit = tylko raportuj (bezpieczny start), Enforce = wstrzymuj
         sloMs               = 2000          # cel czasu reakcji
-        samplingIntervalMs  = 500           # jak często próbkujemy sieć i I/O
-        reconcileIntervalSec = 5            # siatka bezpieczeństwa dla zgubionych zdarzeń
+        samplingIntervalMs  = 250           # jak często próbkujemy sieć i I/O
         queueCapacity       = 2048
-        ioReportFloorOps    = 100           # poniżej tego proces nie trafia do analizy I/O
+        ioReportFloorOps    = 500           # poniżej tego proces nie trafia do analizy I/O (powinno być <= minWriteOpsPerSec / 8)
         ioBaselineAlpha     = 0.2           # współczynnik wygładzania EWMA
         ioLearningSeconds   = 15            # po starcie tylko uczymy się bazy I/O (bez alarmów)
         cooldownSeconds     = 60            # nie zgłaszaj tej samej reguły dla tego samego PID częściej
         allowlistTtlMinutes = 480
         dnsMemoryMinutes    = 10
         toast               = @{ enabled = $true }
-        stormLimit          = @{ maxSuspensions = 5; windowSeconds = 60 }
+        stormLimit          = @{ maxSuspensions = 10; windowSeconds = 60; recoverySeconds = 120 }
         retention           = @{ maxReports = 500; maxAgeDays = 30 }
         paths               = @{ reports = 'reports'; logs = 'logs'; state = 'state' }
         # Procesy systemowe, których nigdy nie wstrzymujemy (tylko jeśli leżą w katalogu Windows).

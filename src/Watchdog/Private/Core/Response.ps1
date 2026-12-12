@@ -44,14 +44,22 @@ function Get-ResponsePlan {
 
     $action = $Detection.Rule.Action
     if ($action -ne 'Suspend') { return "Skipped:$action" }
-    if ($Context.EffectiveMode -eq 'Audit') { return 'Skipped:Audit' }
 
     $storm = $settings.stormLimit
+    # Limiter tylko "przycina" burzę: po okresie ochłodzenia wracamy do skonfigurowanego trybu.
+    if ($Context.StormTrippedAt -and ([datetime]::UtcNow - $Context.StormTrippedAt).TotalSeconds -ge $storm.recoverySeconds) {
+        $Context.EffectiveMode = $settings.mode
+        $Context.StormTrippedAt = $null
+        Write-WatchdogLog -Context $Context -Level 'OK' -Message "Burza ustała - przywrócono tryb $($settings.mode)"
+    }
+    if ($Context.EffectiveMode -eq 'Audit') { return 'Skipped:Audit' }
+
     if (Test-StormExceeded -Limiter $State.Limiter -MaxSuspensions $storm.maxSuspensions -WindowSeconds $storm.windowSeconds) {
         # Za dużo zawieszeń naraz - to wygląda na zalew (DoS) albo błędną regułę. Przechodzimy w tryb Audit.
         $Context.EffectiveMode = 'Audit'
+        $Context.StormTrippedAt = [datetime]::UtcNow
         Write-WatchdogLog -Context $Context -Level 'WARN' `
-            -Message "Limiter burzy: >= $($storm.maxSuspensions) zawieszeń w $($storm.windowSeconds) s - przełączam na tryb Audit"
+            -Message "Limiter burzy: >= $($storm.maxSuspensions) zawieszeń w $($storm.windowSeconds) s - tryb Audit na $($storm.recoverySeconds) s"
         return 'Skipped:StormLimit'
     }
     return 'Suspend'

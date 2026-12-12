@@ -10,7 +10,7 @@
         Wypisuje baner i logi na konsolę (bez tego demon pisze tylko do pliku logu).
     .PARAMETER AllowNonElevated
         Tryb deweloperski bez uprawnień administratora: brak śladu ETW (nowe procesy wykrywa
-        szybszy "reconcile") i możliwość wstrzymywania tylko własnych procesów użytkownika.
+        próbkowanie co 250 ms) i możliwość wstrzymywania tylko własnych procesów użytkownika.
     #>
     [CmdletBinding()]
     param(
@@ -20,6 +20,7 @@
         [switch]$AllowNonElevated
     )
 
+    Initialize-ModulePath
     $elevated = Test-Administrator
     if (-not $elevated -and -not $AllowNonElevated) {
         throw 'Watchdog wymaga uprawnień administratora (ślad ETW procesów i wstrzymywanie obcych procesów). Do testów: -AllowNonElevated.'
@@ -65,7 +66,8 @@
         Write-WatchdogLog -Context $context -Level 'OK' -Message "Nasłuch aktywny ($($workers.Count) workerów). Ctrl+C lub -Stop kończy pracę."
 
         $lastStatus = [datetime]::MinValue
-        while (-not $stopHandle.WaitOne(200)) {
+        while (-not $stopHandle.WaitOne(500)) {
+            $busyClock = [System.Diagnostics.Stopwatch]::StartNew()
             Invoke-LogDrain -Context $context -ToConsole:$Foreground
             Update-RulesIfChanged -Context $context
             $workers = Restart-FailedWorker -Context $context -Workers $workers
@@ -74,6 +76,7 @@
                 $lastStatus = [datetime]::UtcNow
                 Write-StatusFile -Context $context -Workers $workers -StartedAt $startedAt
             }
+            Add-WatchdogStat -Context $context -Name 'Supervisor.BusyMs' -By ([int]$busyClock.ElapsedMilliseconds)
         }
         Write-WatchdogLog -Context $context -Level 'INFO' -Message 'Otrzymano sygnał zatrzymania.'
     }

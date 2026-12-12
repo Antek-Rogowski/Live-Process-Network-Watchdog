@@ -32,6 +32,7 @@
         "parents": { "$ref": "#/definitions/patternList" },
         "children": { "$ref": "#/definitions/patternList" },
         "excludeProcesses": { "$ref": "#/definitions/patternList" },
+        "excludePaths": { "$ref": "#/definitions/patternList" },
         "excludePorts": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } },
         "excludeCidrs": { "type": "array", "items": { "type": "string", "minLength": 3, "maxLength": 49 } },
         "dnsMemoryMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },

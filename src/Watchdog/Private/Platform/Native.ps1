@@ -15,6 +15,22 @@ function Initialize-WatchdogNative {
     Add-Type -Path (Resolve-Path -LiteralPath $source).Path -ErrorAction Stop
 }
 
+function Initialize-ModulePath {
+    <#
+    .SYNOPSIS
+        Ustawia PSModulePath tylko na moduły wbudowane w Windows PowerShell.
+    .DESCRIPTION
+        Windows PowerShell uruchomiony z pwsh 7 (albo z hosta, który ustawił własny PSModulePath)
+        dziedziczy cudzą ścieżkę modułów - wtedy np. Get-FileHash czy CimCmdlets potrafią się nie załadować,
+        a demon traci część funkcji. Demon nie używa modułów zewnętrznych, więc zawężamy ścieżkę.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $builtIn = @((Join-Path $PSHOME 'Modules'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'))
+    $env:PSModulePath = ($builtIn | Where-Object { Test-Path -LiteralPath $_ }) -join ';'
+}
+
 function Test-Administrator {
     <# .SYNOPSIS Czy bieżący proces działa z uprawnieniami administratora? #>
     [CmdletBinding()]
