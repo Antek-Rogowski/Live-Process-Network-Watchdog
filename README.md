@@ -8,7 +8,7 @@
     \_/\_/   /_/   \_\  |_|   \____||_| |_||____/  \___/  \____|
 ```
 
-Demon dla Windows, który **na żywo** obserwuje nowe procesy i ich połączenia sieciowe, wykrywa anomalie opisane w zewnętrznym pliku reguł i w **czasie krótszym niż 2 sekundy** wstrzymuje podejrzany proces (`NtSuspendProcess`). Następnie pokazuje **interaktywny toast** z przyciskami *Zezwól / Zamknij proces* i zapisuje **raport JSON z pełnym drzewem procesów**. Raporty ogląda się w dashboardzie działającym w Dockerze.
+Demon przeznaczony do działania na systemie operacyjnym Windows, który w **czasie rzeczywistym** obserwuje nowe procesy i ich połączenia sieciowe, wykrywa anomalie opisane w zewnętrznym pliku reguł i w **czasie krótszym niż 2 sekundy** wstrzymuje podejrzany proces (`NtSuspendProcess`). Następnie pokazuje **interaktywny toast** z przyciskami *Zezwól / Zamknij proces* i zapisuje **raport JSON z pełnym drzewem procesów**. Raporty można analizować w dashboardzie działającym w Dockerze.
 
 ![Dashboard](docs/dashboard.png)
 
@@ -21,7 +21,7 @@ Demon dla Windows, który **na żywo** obserwuje nowe procesy i ich połączenia
 | **R003** | `UnresolvedConnection` | **świeży** proces łączy się z publicznym IP, którego **nie było w DNS** | T1071 |
 | **R004** | `IoWriteSpike` | **nagły skok zapisów** na dysk (symulacja zachowania ransomware) | T1486 |
 
-Reguły żyją w [config/rules.json](config/rules.json) (schemat: [rules.schema.json](config/rules.schema.json)) i są **przeładowywane na żywo** po zapisie pliku. Błędny plik nie zatrzymuje demona: zostają ostatnie poprawne reguły, a błąd ląduje w logu.
+Reguły przechowywane są w [config/rules.json](config/rules.json) (schemat: [rules.schema.json](config/rules.schema.json)). Błędny plik nie zatrzymuje demona: zostają ostatnie poprawne reguły, a błąd zapisywany jest w logu.
 
 ## Architektura
 
@@ -46,9 +46,9 @@ flowchart LR
     RP -->|"reports/*.json"| DASH["Docker: dashboard<br/>nginx, tylko odczyt"]
 ```
 
-* **Ścieżka krytyczna jest krótka.** Wykrycie → decyzja → `NtSuspendProcess` dzieje się w Analyzerze w milisekundach. Wszystko wolne (CIM, SHA-256, budowa drzewa, toast, zapis JSON) robi osobny Reporter *po* wstrzymaniu procesu.
+* **Ścieżka krytyczna jest krótka.** Wykrycie → decyzja → `NtSuspendProcess` dzieje się w Analyzerze w milisekundach. Bardziej czasochłonne akcje (CIM, SHA-256, budowa drzewa, toast, zapis JSON) wykonuje osobny Reporter *po* wstrzymaniu procesu.
 * **Zdarzenia na żywo, nie polling:** start procesu przychodzi z ETW (`Win32_ProcessStartTrace`). Sieć i I/O próbkowane są co 500 ms. Dodatkowo co 5 s „reconcile” porównuje migawkę procesów z cache i wyłapuje to, co ETW mogło zgubić.
-* **Przycisk w toaście → decyzja:** przyciski używają aktywacji protokołem `watchdog://allow/<id>/<nonce>`. Mały handler wysyła decyzję do demona nazwanym potokiem (ACL tylko dla bieżącego użytkownika, jednorazowy token na incydent).
+* **Przycisk w toaście → decyzja:** przyciski używają aktywacji protokołem `watchdog://allow/<id>/<nonce>`. Handler wysyła decyzję do demona nazwanym potokiem (ACL tylko dla bieżącego użytkownika, jednorazowy token na incydent).
 
 ## Szybki start
 
@@ -89,8 +89,6 @@ Pozostałe polecenia:
 | `Watchdog.ps1 -Uninstall` | usuwa zadanie i wpisy w rejestrze |
 | `Watchdog.ps1 -Start -AllowNonElevated` | tryb deweloperski bez administratora (bez ETW) |
 
-> **Zacznij od `Audit`.** W tym trybie demon tylko zgłasza (raport, toast bez przycisków, log) i niczego nie wstrzymuje. Gdy przekonasz się, że reguły nie łapią twoich programów, przełącz na `Enforce` (`-Mode Enforce` lub `"mode"` w `config/watchdog.settings.json`).
-
 ## Raport JSON
 
 Każdy incydent to `reports/<id>.json` (schemat: [report.schema.json](config/report.schema.json)) oraz wpis w `reports/index.json`, który czyta dashboard.
@@ -126,11 +124,10 @@ Drzewo zaczyna się od najwyższego przodka podejrzanego procesu (z pominięciem
 
 ## Ograniczenia
 
-* **DNS jest sprawdzany na poziomie adresu IP**, nie procesu (Windows nie mówi, kto pytał). Aplikacje z własnym resolverem (Chromium/Electron, DoH) omijają systemowy cache DNS, dlatego R003 dotyczy tylko procesów młodszych niż `maxProcessAgeSeconds` i ma listę wyjątków `@NetExempt`. Dostosuj ją do swojego środowiska.
+* **DNS jest sprawdzany na poziomie adresu IP**, nie procesu. Aplikacje z własnym resolverem (Chromium/Electron, DoH) omijają systemowy cache DNS, dlatego R003 dotyczy tylko procesów młodszych niż `maxProcessAgeSeconds` i ma listę wyjątków `@NetExempt`.
 * **Czas reakcji reguły I/O** obejmuje `consecutiveSamples` próbek (domyślnie 2 × 500 ms). Po starcie demon przez `ioLearningSeconds` tylko uczy się bazowego poziomu zapisów.
 * `NtSuspendProcess` jest nieudokumentowanym (choć od lat stabilnym) API. Procesy chronione (PPL) zwrócą odmowę dostępu, co trafia do raportu jako `AccessDenied`.
 * Ślad ETW wymaga administratora. Bez niego (`-AllowNonElevated`) nowe procesy wykrywa tylko „reconcile” (co ~0,5 s), a zasięg ogranicza się do procesów bieżącego użytkownika.
-* Narzędzie jest projektem edukacyjnym i **nie zastępuje EDR/antywirusa**.
 
 ## Testy
 
